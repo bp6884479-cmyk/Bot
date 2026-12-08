@@ -4,7 +4,6 @@ import html
 import io
 import logging
 import os
-import time
 import urllib.parse
 import uuid
 from collections import OrderedDict
@@ -61,7 +60,6 @@ WEBHOOK_URL = (
 PORT = int(os.environ.get("PORT", "10000"))
 
 MAX_USERS_IN_MEMORY = 500
-TELEGRAM_MSG_LIMIT = 4000
 
 # ---------------------------------------------------------------------------
 # VIP Plans Configuration
@@ -111,7 +109,7 @@ WELCOME_MESSAGE = (
     "🏛 *HOW IT WORKS*\n"
     "1️⃣ CHOOSE A MEMBERSHIP PLAN\n"
     "2️⃣ COMPLETE PAYMENT VIA UPI\n"
-    "3️⃣ SEND PAYMENT SCREENSHOT HERE IN BOT TO GET VIP CHANNEL LINK\n\n"
+    "3️⃣ SEND PAYMENT SCREENSHOT TO GET VIP ACCESS\n\n"
     "🚀 *Choose Your Plan & Get Started!*\n"
     "━━━━━━━━━━━━━━━━━━\n"
     "👑 VIP HUB BOT – Membership Portal"
@@ -120,7 +118,7 @@ WELCOME_MESSAGE = (
 HELP_MESSAGE = (
     "👑 *VIP HUB BOT – Help*\n\n"
     "• /start or /vip — VIP Membership Plans dekhne ke liye\n"
-    "• Payment karne ke baad apna screenshot (photo) seedha yahan bhejein.\n"
+    "• Payment karne ke baad *SEND SCREENSHOT PROOF* par click karke apna screenshot bhejein.\n"
     "• Support ke liye *CONTACT ME* button par click karein."
 )
 
@@ -238,8 +236,7 @@ async def handle_callback_query(update: Update, context: ContextTypes.DEFAULT_TY
         if query.message:
             await query.message.reply_text(
                 "📸 *Apna payment screenshot (photo) abhi isi chat mein bhejein!*\n\n"
-                "Niche 📎 (Gallery/Pin) icon par click karke screenshot select karein aur send kar dein. "
-                "Verify hote hi aapko turant **VIP Channel link** mil jayega!",
+                "Niche 📎 (Gallery/Pin) icon par click karke screenshot select karein aur send kar dein.",
                 parse_mode="Markdown",
             )
         return
@@ -261,15 +258,15 @@ async def handle_callback_query(update: Update, context: ContextTypes.DEFAULT_TY
 
         if action == "approve":
             try:
-                expire_timestamp = int(time.time()) + 600
+                # 1-time single-use invite link (no time expiry so offline users can join anytime once)
                 invite = await context.bot.create_chat_invite_link(
                     chat_id=VIP_CHANNEL_ID,
                     member_limit=1,
-                    expire_date=expire_timestamp,
                     name=f"VIP-{target_user_id}-{order_id}",
                 )
                 vip_link = invite.invite_link
 
+                # protect_content=True blocks forwarding, copying, and saving the message
                 await context.bot.send_message(
                     chat_id=target_user_id,
                     text=(
@@ -277,7 +274,7 @@ async def handle_callback_query(update: Update, context: ContextTypes.DEFAULT_TY
                         f"🏷 <b>Order ID:</b> <code>{html.escape(order_id)}</code>\n"
                         "✅ Aapka payment verify ho gaya hai!\n\n"
                         "👇 Niche diye gaye button par click karke <b>VIP Channel</b> join karein "
-                        "(Yeh link sirf <b>1 baar</b> aur <b>10 minute</b> tak hi kaam karega):"
+                        "(Yeh link sirf <b>1 baar</b> kaam karega, join karte hi expire ho jayega):"
                     ),
                     parse_mode="HTML",
                     protect_content=True,
@@ -361,15 +358,13 @@ async def handle_callback_query(update: Update, context: ContextTypes.DEFAULT_TY
         f"📋 *PAYMENT INSTRUCTIONS:*\n"
         f"1️⃣ SCAN THE QR CODE ABOVE (GPay / PhonePe / Paytm / Any UPI)\n"
         f"2️⃣ COMPLETE THE PAYMENT OF *₹{plan['amount']}*\n"
-        f"3️⃣ *SEND PAYMENT SCREENSHOT DIRECTLY HERE IN THIS BOT* 📸\n"
-        f"_(Screenshot bhejte hi verification ke baad VIP Channel link mil jayega)_"
+        f"3️⃣ CLICK ON *SEND SCREENSHOT PROOF* BELOW 📸"
     )
 
     action_buttons = InlineKeyboardMarkup(
         [
             [InlineKeyboardButton("✅ SEND SCREENSHOT PROOF", callback_data=f"send_proof_{order_id}")],
             [InlineKeyboardButton("🔙 CHANGE PLAN", callback_data="back_to_plans")],
-            [InlineKeyboardButton("📞 CONTACT SUPPORT", url=CONTACT_ADMIN_URL)],
         ]
     )
 
