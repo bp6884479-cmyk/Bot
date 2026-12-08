@@ -1,5 +1,6 @@
 import asyncio
 import hashlib
+import html
 import io
 import logging
 import os
@@ -378,7 +379,7 @@ async def start_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
 
 
 async def handle_callback_query(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    """Handle VIP plan selection AND Admin Approve/Reject buttons."""
+    """Handle VIP plan selection, Send Proof prompt, AND Admin Approve/Reject buttons."""
     query = update.callback_query
     if not query or not query.data:
         return
@@ -396,7 +397,19 @@ async def handle_callback_query(update: Update, context: ContextTypes.DEFAULT_TY
             )
         return
 
-    # 2. Admin Approval / Rejection actions
+    # 2. Send Screenshot Proof button
+    if data.startswith("send_proof_"):
+        await query.answer()
+        if query.message:
+            await query.message.reply_text(
+                "📸 *Apna payment screenshot (photo) abhi isi chat mein bhejein!*\n\n"
+                "Niche 📎 (Gallery/Pin) icon par click karke screenshot select karein aur send kar dein. "
+                "Verify hote hi aapko turant **VIP Channel link** mil jayega!",
+                parse_mode="Markdown",
+            )
+        return
+
+    # 3. Admin Approval / Rejection actions
     if data.startswith("approve_") or data.startswith("reject_"):
         clicker = query.from_user
         if not clicker or clicker.id != ADMIN_USER_ID:
@@ -413,7 +426,6 @@ async def handle_callback_query(update: Update, context: ContextTypes.DEFAULT_TY
 
         if action == "approve":
             try:
-                # Generate a 1-time single-use invite link for the VIP Channel
                 invite = await context.bot.create_chat_invite_link(
                     chat_id=VIP_CHANNEL_ID,
                     member_limit=1,
@@ -424,31 +436,30 @@ async def handle_callback_query(update: Update, context: ContextTypes.DEFAULT_TY
                 await context.bot.send_message(
                     chat_id=target_user_id,
                     text=(
-                        "🎉 *PAYMENT APPROVED!* 🎉\n\n"
-                        f"🏷 *Order ID:* `{order_id}`\n"
+                        "🎉 <b>PAYMENT APPROVED!</b> 🎉\n\n"
+                        f"🏷 <b>Order ID:</b> <code>{html.escape(order_id)}</code>\n"
                         "✅ Aapka payment verify ho gaya hai!\n\n"
-                        "👇 Niche diye gaye link par click karke **VIP Channel** join karein "
+                        "👇 Niche diye gaye link par click karke <b>VIP Channel</b> join karein "
                         "(Yeh link sirf 1 baar kaam karega, kisi ke saath share na karein):\n\n"
-                        f"🔗 {vip_link}"
+                        f"🔗 {html.escape(vip_link)}"
                     ),
-                    parse_mode="Markdown",
+                    parse_mode="HTML",
                 )
 
                 await query.answer("✅ Approved! VIP Channel link sent to user.")
                 if query.message:
-                    old_caption = query.message.caption or ""
+                    old_caption = html.escape(query.message.caption or "")
                     await query.message.edit_caption(
-                        caption=f"{old_caption}\n\n✅ *STATUS: APPROVED & VIP LINK SENT*",
-                        parse_mode="Markdown",
+                        caption=f"{old_caption}\n\n✅ <b>STATUS: APPROVED &amp; VIP LINK SENT</b>",
+                        parse_mode="HTML",
                     )
             except Exception as exc:
                 logger.exception("Failed to create invite link or notify user: %s", exc)
                 await query.answer("⚠️ Error! Check bot admin rights in VIP channel.", show_alert=True)
                 if query.message:
                     await query.message.reply_text(
-                        f"⚠️ *Error creating VIP link:* `{exc}`\n\n"
-                        "Check karein ki bot aapke VIP channel mein Admin hai aur 'Invite Users via Link' permission ON hai.",
-                        parse_mode="Markdown",
+                        f"⚠️ Error creating VIP link: {exc}\n\n"
+                        "Check karein ki bot aapke VIP channel mein Admin hai aur 'Invite Users via Link' permission ON hai."
                     )
             return
 
@@ -457,26 +468,26 @@ async def handle_callback_query(update: Update, context: ContextTypes.DEFAULT_TY
                 await context.bot.send_message(
                     chat_id=target_user_id,
                     text=(
-                        "❌ *PAYMENT REJECTED*\n\n"
-                        f"🏷 *Order ID:* `{order_id}`\n"
+                        "❌ <b>PAYMENT REJECTED</b>\n\n"
+                        f"🏷 <b>Order ID:</b> <code>{html.escape(order_id)}</code>\n"
                         "Aapka payment screenshot verify nahi ho paya. "
                         "Kripya sahi payment screenshot bhejein ya Admin (@RAJAx0088) se sampark karein."
                     ),
-                    parse_mode="Markdown",
+                    parse_mode="HTML",
                 )
             except Exception:
                 pass
 
             await query.answer("❌ Payment Rejected.")
             if query.message:
-                old_caption = query.message.caption or ""
+                old_caption = html.escape(query.message.caption or "")
                 await query.message.edit_caption(
-                    caption=f"{old_caption}\n\n❌ *STATUS: REJECTED*",
-                    parse_mode="Markdown",
+                    caption=f"{old_caption}\n\n❌ <b>STATUS: REJECTED</b>",
+                    parse_mode="HTML",
                 )
             return
 
-    # 3. User selected a VIP Plan -> Generate dynamic UPI QR
+    # 4. User selected a VIP Plan -> Generate dynamic UPI QR
     plan = VIP_PLANS.get(data)
     if not plan or not query.message:
         await query.answer()
@@ -516,6 +527,7 @@ async def handle_callback_query(update: Update, context: ContextTypes.DEFAULT_TY
 
     action_buttons = InlineKeyboardMarkup(
         [
+            [InlineKeyboardButton("✅ SEND SCREENSHOT PROOF", callback_data=f"send_proof_{order_id}")],
             [InlineKeyboardButton("🔙 CHANGE PLAN", callback_data="back_to_plans")],
             [InlineKeyboardButton("📞 CONTACT SUPPORT", url=CONTACT_ADMIN_URL)],
         ]
@@ -530,12 +542,15 @@ async def handle_callback_query(update: Update, context: ContextTypes.DEFAULT_TY
 
 
 async def handle_payment_screenshot(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    """Receive user's payment screenshot photo and forward to Admin for 1-click approval."""
+    """Receive user's payment screenshot (photo or image file) and forward to Admin."""
     message = update.effective_message
     user = update.effective_user
     chat = update.effective_chat
 
-    if not message or not user or not chat or chat.type != ChatType.PRIVATE or not message.photo:
+    if not message or not user or not chat or chat.type != ChatType.PRIVATE:
+        return
+
+    if not message.photo and not message.document:
         return
 
     order_info = user_active_orders.get(user.id)
@@ -546,19 +561,19 @@ async def handle_payment_screenshot(update: Update, context: ContextTypes.DEFAUL
         order_id = uuid.uuid4().hex[:10].upper()
         plan_text = "Not selected (Direct Screenshot)"
 
-    user_caption = (message.caption or "").strip()
-    username_str = f"@{user.username}" if user.username else "No Username"
-    full_name = user.full_name or "User"
+    user_caption = html.escape((message.caption or "").strip())
+    username_str = f"@{html.escape(user.username)}" if user.username else "No Username"
+    full_name = html.escape(user.full_name or "User")
 
     admin_caption = (
-        "🔔 *NEW PAYMENT SCREENSHOT RECEIVED*\n\n"
-        f"👤 *User:* {full_name} ({username_str})\n"
-        f"🆔 *User ID:* `{user.id}`\n"
-        f"📦 *Plan:* {plan_text}\n"
-        f"🏷 *Order ID:* `{order_id}`"
+        "🔔 <b>NEW PAYMENT SCREENSHOT RECEIVED</b>\n\n"
+        f"👤 <b>User:</b> {full_name} ({username_str})\n"
+        f"🆔 <b>User ID:</b> <code>{user.id}</code>\n"
+        f"📦 <b>Plan:</b> {html.escape(plan_text)}\n"
+        f"🏷 <b>Order ID:</b> <code>{order_id}</code>"
     )
     if user_caption:
-        admin_caption += f"\n📝 *Note:* {user_caption}"
+        admin_caption += f"\n📝 <b>Note:</b> {user_caption}"
 
     admin_keyboard = InlineKeyboardMarkup(
         [
@@ -578,28 +593,38 @@ async def handle_payment_screenshot(update: Update, context: ContextTypes.DEFAUL
     )
 
     try:
-        largest_photo = message.photo[-1]
-        await context.bot.send_photo(
-            chat_id=ADMIN_USER_ID,
-            photo=largest_photo.file_id,
-            caption=admin_caption,
-            parse_mode="Markdown",
-            reply_markup=admin_keyboard,
-        )
+        if message.photo:
+            largest_photo = message.photo[-1]
+            await context.bot.send_photo(
+                chat_id=ADMIN_USER_ID,
+                photo=largest_photo.file_id,
+                caption=admin_caption,
+                parse_mode="HTML",
+                reply_markup=admin_keyboard,
+            )
+        elif message.document:
+            await context.bot.send_document(
+                chat_id=ADMIN_USER_ID,
+                document=message.document.file_id,
+                caption=admin_caption,
+                parse_mode="HTML",
+                reply_markup=admin_keyboard,
+            )
+
         await send_safe_reply(
             update,
-            "⏳ *Screenshot Received!*\n\n"
-            f"🏷 *Order ID:* `{order_id}`\n"
+            "⏳ <b>Screenshot Received!</b>\n\n"
+            f"🏷 <b>Order ID:</b> <code>{order_id}</code>\n"
             "Aapka payment screenshot verification ke liye bhej diya gaya hai. "
-            "Verify hote hi aapko **VIP Channel ka link** yahin mil jayega!",
-            parse_mode="Markdown",
+            "Verify hote hi aapko <b>VIP Channel ka link</b> yahin mil jayega!",
+            parse_mode="HTML",
         )
     except Exception as exc:
-        logger.exception("Failed to forward screenshot to admin: %s", exc)
+        logger.exception("Failed to forward screenshot to admin (ADMIN_USER_ID=%s): %s", ADMIN_USER_ID, exc)
         await send_safe_reply(
             update,
-            "⚠️ Abhi screenshot forward karne mein dikkat aa rahi hai. "
-            "Kripya direct Admin (@RAJAx0088) ko screenshot bhej dein!",
+            f"⚠️ Screenshot forward karne mein error aaya: {exc}\n\n"
+            "Note: Agar aap Admin hain toh pehle apni @RAJAx0088 ID se is bot ko /start bhejein, ya direct @RAJAx0088 ko screenshot bhej dein!",
         )
 
 
@@ -658,7 +683,7 @@ async def handle_other_non_text(update: Update, context: ContextTypes.DEFAULT_TY
     if chat and chat.type == ChatType.PRIVATE:
         await send_safe_reply(
             update,
-            "📸 Payment verify karne ke liye kripya *Photo / Screenshot* bhejein (document file nahi), ya apna sawal text mein likhein!",
+            "📸 Payment verify karne ke liye kripya *Photo / Screenshot* bhejein, ya apna sawal text mein likhein!",
             parse_mode="Markdown",
         )
 
@@ -680,12 +705,17 @@ def build_ptb_application() -> Application:
     app.add_handler(CommandHandler("help", help_command))
     app.add_handler(CommandHandler(["reset", "clear"], reset_command))
     app.add_handler(CallbackQueryHandler(handle_callback_query))
-    app.add_handler(MessageHandler(filters.PHOTO & ~filters.COMMAND, handle_payment_screenshot))
+    app.add_handler(
+        MessageHandler((filters.PHOTO | filters.Document.IMAGE) & ~filters.COMMAND, handle_payment_screenshot)
+    )
     app.add_handler(
         MessageHandler(filters.TEXT & ~filters.COMMAND, handle_text_message)
     )
     app.add_handler(
-        MessageHandler(~filters.TEXT & ~filters.PHOTO & ~filters.COMMAND, handle_other_non_text)
+        MessageHandler(
+            ~filters.TEXT & ~filters.PHOTO & ~filters.Document.IMAGE & ~filters.COMMAND,
+            handle_other_non_text,
+        )
     )
     app.add_error_handler(error_handler)
     return app
