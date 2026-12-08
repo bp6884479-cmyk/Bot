@@ -2,11 +2,14 @@ import asyncio
 import hashlib
 import html
 import io
+import json
 import logging
 import os
+import time
 import urllib.parse
 import uuid
 from collections import OrderedDict
+from datetime import datetime, timedelta, timezone
 
 import qrcode
 import uvicorn
@@ -60,9 +63,11 @@ WEBHOOK_URL = (
 PORT = int(os.environ.get("PORT", "10000"))
 
 MAX_USERS_IN_MEMORY = 500
+SUBSCRIPTIONS_FILE = "vip_subscriptions.json"
+IST = timezone(timedelta(hours=5, minutes=30))
 
 # ---------------------------------------------------------------------------
-# VIP Plans Configuration
+# VIP Plans Configuration (with exact days for auto-removal)
 # ---------------------------------------------------------------------------
 VIP_PLANS = {
     "plan_1w": {
@@ -70,30 +75,35 @@ VIP_PLANS = {
         "name": "1 Week",
         "amount": 29,
         "validity": "7 DAYS",
+        "days": 7,
     },
     "plan_1m": {
         "button": "🌑 1 MONTH • ₹49",
         "name": "1 Month",
         "amount": 49,
         "validity": "30 DAYS",
+        "days": 30,
     },
     "plan_3m": {
         "button": "💳 3 MONTHS • ₹99",
         "name": "3 Months",
         "amount": 99,
         "validity": "90 DAYS",
+        "days": 90,
     },
     "plan_6m": {
         "button": "🔥 6 MONTHS • ₹199",
         "name": "6 Months",
         "amount": 199,
         "validity": "180 DAYS",
+        "days": 180,
     },
     "plan_1y": {
         "button": "💎 1 YEAR • ₹399",
         "name": "1 Year",
         "amount": 399,
         "validity": "365 DAYS",
+        "days": 365,
     },
 }
 
@@ -101,7 +111,31 @@ VIP_PLANS = {
 user_active_orders: OrderedDict[int, dict] = OrderedDict()
 
 # ---------------------------------------------------------------------------
-# Fixed Messages (No AI Chat)
+# Subscription Storage Helpers
+# ---------------------------------------------------------------------------
+def load_subscriptions() -> dict[str, dict]:
+    if not os.path.exists(SUBSCRIPTIONS_FILE):
+        return {}
+    try:
+        with open(SUBSCRIPTIONS_FILE, "r", encoding="utf-8") as f:
+            return json.load(f)
+    except Exception as exc:
+        logger.warning("Failed to read subscriptions file: %s", exc)
+        return {}
+
+
+def save_subscriptions(subs: dict[str, dict]) -> None:
+    try:
+        with open(SUBSCRIPTIONS_FILE, "w", encoding="utf-8") as f:
+            json.dump(subs, f, indent=2)
+    except Exception as exc:
+        logger.warning("Failed to save subscriptions file: %s", exc)
+
+
+active_subscriptions: dict[str, dict] = load_subscriptions()
+
+# ---------------------------------------------------------------------------
+# Fixed Messages
 # ---------------------------------------------------------------------------
 WELCOME_MESSAGE = (
     "👑 *Welcome to VIP HUB BOT!* 👑\n\n"
@@ -196,6 +230,65 @@ async def send_safe_reply(
 
 
 # ---------------------------------------------------------------------------
+# Background Expiry Checker (Auto-Remove Expired Members)
+# ---------------------------------------------------------------------------
+async def subscription_expiry_worker(ptb_app: Application) -> None:
+    """Check every 60 seconds and remove users whose VIP plan has expired."""
+    while True:
+        try:
+            now_ts = time.time()
+            expired_user_ids: list[str] = []
+
+            for uid_str, sub_data in list(active_subscriptions.items()):
+                if now_ts >= sub_data.get("expires_at", 0):
+                    expired_user_ids.append(uid_str)
+
+            for uid_str in expired_user_ids:
+                sub_data = active_subscriptions.pop(uid_str, None)
+                save_subscriptions(active_subscriptions)
+                target_uid = int(uid_str)
+
+                if target_uid == ADMIN_USER_ID:
+                    continue
+
+                try:
+                    # Ban and immediately unban = kicks user out without permanent block
+                    await ptb_app.bot.ban_chat_member(
+                        chat_id=VIP_CHANNEL_ID,
+                        user_id=target_uid,
+                    )
+                    await asyncio.sleep(1)
+                    await ptb_app.bot.unban_chat_member(
+                        chat_id=VIP_CHANNEL_ID,
+                        user_id=target_uid,
+                        only_if_banned=True,
+                    )
+                    logger.info("Removed expired VIP user %s from channel.", target_uid)
+                except Exception as exc:
+                    logger.warning("Failed to kick expired user %s: %s", target_uid, exc)
+
+                try:
+                    plan_name = (sub_data or {}).get("plan_name", "VIP")
+                    await ptb_app.bot.send_message(
+                        chat_id=target_uid,
+                        text=(
+                            "⏰ *आपकी VIP Membership समाप्त हो गई है!*\n\n"
+                            f"आपका *{plan_name}* प्लान पूरा हो चुका है, इसलिए आपको VIP Channel से हटा दिया गया है।\n\n"
+                            "👇 दोबारा VIP Channel जॉइन करने के लिए नया प्लान चुनें:"
+                        ),
+                        parse_mode="Markdown",
+                        reply_markup=build_vip_keyboard(),
+                    )
+                except Exception:
+                    pass
+
+        except Exception as exc:
+            logger.error("Error in subscription_expiry_worker: %s", exc)
+
+        await asyncio.sleep(60)
+
+
+# ---------------------------------------------------------------------------
 # Telegram Handlers (VIP Plans, QR, Screenshot Verification, Admin Approval)
 # ---------------------------------------------------------------------------
 async def start_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -242,23 +335,32 @@ async def handle_callback_query(update: Update, context: ContextTypes.DEFAULT_TY
         return
 
     # 3. Admin Approval / Rejection actions
+    # Callback format: approve_<user_id>_<days>_<order_id> OR reject_<user_id>_<order_id>
     if data.startswith("approve_") or data.startswith("reject_"):
         clicker = query.from_user
         if not clicker or clicker.id != ADMIN_USER_ID:
             await query.answer("⛔ Only Admin can approve or reject payments.", show_alert=True)
             return
 
-        parts = data.split("_", 2)
-        if len(parts) < 3:
-            await query.answer("Invalid action data.")
-            return
+        parts = data.split("_")
+        action = parts[0]
 
-        action, target_user_id_str, order_id = parts[0], parts[1], parts[2]
-        target_user_id = int(target_user_id_str)
+        if action == "approve" and len(parts) >= 4:
+            target_user_id = int(parts[1])
+            plan_days = int(parts[2])
+            order_id = parts[3]
 
-        if action == "approve":
             try:
-                # 1-time single-use invite link (no time expiry so offline users can join anytime once)
+                # Unban first in case the user was previously removed after an expired plan
+                try:
+                    await context.bot.unban_chat_member(
+                        chat_id=VIP_CHANNEL_ID,
+                        user_id=target_user_id,
+                        only_if_banned=True,
+                    )
+                except Exception:
+                    pass
+
                 invite = await context.bot.create_chat_invite_link(
                     chat_id=VIP_CHANNEL_ID,
                     member_limit=1,
@@ -266,12 +368,26 @@ async def handle_callback_query(update: Update, context: ContextTypes.DEFAULT_TY
                 )
                 vip_link = invite.invite_link
 
-                # protect_content=True blocks forwarding, copying, and saving the message
+                # Calculate expiry timestamp
+                expires_at = time.time() + (plan_days * 86400)
+                expiry_dt_ist = datetime.fromtimestamp(expires_at, tz=IST)
+                expiry_str = expiry_dt_ist.strftime("%d %b %Y, %I:%M %p IST")
+
+                active_subscriptions[str(target_user_id)] = {
+                    "order_id": order_id,
+                    "plan_name": f"{plan_days} Days VIP",
+                    "days": plan_days,
+                    "expires_at": expires_at,
+                    "expiry_str": expiry_str,
+                }
+                save_subscriptions(active_subscriptions)
+
                 await context.bot.send_message(
                     chat_id=target_user_id,
                     text=(
                         "🎉 <b>PAYMENT APPROVED!</b> 🎉\n\n"
                         f"🏷 <b>Order ID:</b> <code>{html.escape(order_id)}</code>\n"
+                        f"⏳ <b>Validity:</b> {plan_days} Days (Expires: {html.escape(expiry_str)})\n"
                         "✅ Aapka payment verify ho gaya hai!\n\n"
                         "👇 Niche diye gaye button par click karke <b>VIP Channel</b> join karein "
                         "(Yeh link sirf <b>1 baar</b> kaam karega, join karte hi expire ho jayega):"
@@ -287,7 +403,11 @@ async def handle_callback_query(update: Update, context: ContextTypes.DEFAULT_TY
                 if query.message:
                     old_caption = html.escape(query.message.caption or "")
                     await query.message.edit_caption(
-                        caption=f"{old_caption}\n\n✅ <b>STATUS: APPROVED &amp; PROTECTED VIP LINK SENT</b>",
+                        caption=(
+                            f"{old_caption}\n\n"
+                            f"✅ <b>STATUS: APPROVED ({plan_days} DAYS)</b>\n"
+                            f"⏰ <b>Auto-Remove On:</b> {html.escape(expiry_str)}"
+                        ),
                         parse_mode="HTML",
                     )
             except Exception as exc:
@@ -296,11 +416,13 @@ async def handle_callback_query(update: Update, context: ContextTypes.DEFAULT_TY
                 if query.message:
                     await query.message.reply_text(
                         f"⚠️ Error creating VIP link: {exc}\n\n"
-                        "Check karein ki bot aapke VIP channel mein Admin hai aur 'Invite Users via Link' permission ON hai."
+                        "Check karein ki bot aapke VIP channel mein Admin hai aur 'Invite Users via Link' + 'Ban Users' permission ON hai."
                     )
             return
 
-        if action == "reject":
+        if action == "reject" and len(parts) >= 3:
+            target_user_id = int(parts[1])
+            order_id = parts[2]
             try:
                 await context.bot.send_message(
                     chat_id=target_user_id,
@@ -340,6 +462,7 @@ async def handle_callback_query(update: Update, context: ContextTypes.DEFAULT_TY
             "plan_name": plan["name"],
             "amount": plan["amount"],
             "validity": plan["validity"],
+            "days": plan["days"],
         }
         if len(user_active_orders) > MAX_USERS_IN_MEMORY:
             user_active_orders.popitem(last=False)
@@ -391,10 +514,12 @@ async def handle_payment_screenshot(update: Update, context: ContextTypes.DEFAUL
     order_info = user_active_orders.get(user.id)
     if order_info:
         order_id = order_info["order_id"]
+        plan_days = order_info["days"]
         plan_text = f"{order_info['plan_name']} (₹{order_info['amount']} • {order_info['validity']})"
     else:
         order_id = uuid.uuid4().hex[:10].upper()
-        plan_text = "Not selected (Direct Screenshot)"
+        plan_days = 7  # Default fallback 7 days if user sent screenshot without clicking a plan
+        plan_text = "Not selected (Default 7 Days)"
 
     user_caption = html.escape((message.caption or "").strip())
     username_str = f"@{html.escape(user.username)}" if user.username else "No Username"
@@ -414,8 +539,8 @@ async def handle_payment_screenshot(update: Update, context: ContextTypes.DEFAUL
         [
             [
                 InlineKeyboardButton(
-                    "✅ APPROVE & SEND VIP LINK",
-                    callback_data=f"approve_{user.id}_{order_id}",
+                    f"✅ APPROVE ({plan_days} DAYS) & SEND LINK",
+                    callback_data=f"approve_{user.id}_{plan_days}_{order_id}",
                 )
             ],
             [
@@ -574,6 +699,7 @@ async def run_webhook_mode(ptb_app: Application, base_url: str, port: int) -> No
     async with ptb_app:
         await ptb_app.start()
         asyncio.create_task(register_webhook_after_bind())
+        asyncio.create_task(subscription_expiry_worker(ptb_app))
         try:
             await server.serve()
         finally:
@@ -581,7 +707,7 @@ async def run_webhook_mode(ptb_app: Application, base_url: str, port: int) -> No
 
 
 def main() -> None:
-    logger.info("Starting VIP HUB BOT (Membership Mode)")
+    logger.info("Starting VIP HUB BOT (Auto-Expiry Membership Mode)")
     ptb_app = build_ptb_application()
 
     if WEBHOOK_URL:
