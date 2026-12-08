@@ -4,6 +4,7 @@ import html
 import io
 import logging
 import os
+import time
 import urllib.parse
 import uuid
 from collections import OrderedDict
@@ -426,31 +427,38 @@ async def handle_callback_query(update: Update, context: ContextTypes.DEFAULT_TY
 
         if action == "approve":
             try:
+                # 1-time single-use invite link + 10-minute auto-expiry
+                expire_timestamp = int(time.time()) + 600
                 invite = await context.bot.create_chat_invite_link(
                     chat_id=VIP_CHANNEL_ID,
                     member_limit=1,
+                    expire_date=expire_timestamp,
                     name=f"VIP-{target_user_id}-{order_id}",
                 )
                 vip_link = invite.invite_link
 
+                # protect_content=True blocks forwarding, copying, and saving the link message
                 await context.bot.send_message(
                     chat_id=target_user_id,
                     text=(
                         "🎉 <b>PAYMENT APPROVED!</b> 🎉\n\n"
                         f"🏷 <b>Order ID:</b> <code>{html.escape(order_id)}</code>\n"
                         "✅ Aapka payment verify ho gaya hai!\n\n"
-                        "👇 Niche diye gaye link par click karke <b>VIP Channel</b> join karein "
-                        "(Yeh link sirf 1 baar kaam karega, kisi ke saath share na karein):\n\n"
-                        f"🔗 {html.escape(vip_link)}"
+                        "👇 Niche diye gaye button par click karke <b>VIP Channel</b> join karein "
+                        "(Yeh link sirf <b>1 baar</b> aur <b>10 minute</b> tak hi kaam karega):"
                     ),
                     parse_mode="HTML",
+                    protect_content=True,
+                    reply_markup=InlineKeyboardMarkup(
+                        [[InlineKeyboardButton("🔓 JOIN VIP CHANNEL NOW", url=vip_link)]]
+                    ),
                 )
 
-                await query.answer("✅ Approved! VIP Channel link sent to user.")
+                await query.answer("✅ Approved! Protected 1-time VIP link sent.")
                 if query.message:
                     old_caption = html.escape(query.message.caption or "")
                     await query.message.edit_caption(
-                        caption=f"{old_caption}\n\n✅ <b>STATUS: APPROVED &amp; VIP LINK SENT</b>",
+                        caption=f"{old_caption}\n\n✅ <b>STATUS: APPROVED &amp; PROTECTED VIP LINK SENT</b>",
                         parse_mode="HTML",
                     )
             except Exception as exc:
