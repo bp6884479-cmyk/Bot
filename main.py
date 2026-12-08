@@ -32,7 +32,7 @@ logging.basicConfig(
 )
 logging.getLogger("httpx").setLevel(logging.WARNING)
 logging.getLogger("httpx2").setLevel(logging.WARNING)
-logger = logging.getLogger("PantherClubSupportBot")
+logger = logging.getLogger("VIPHubBot")
 
 # ---------------------------------------------------------------------------
 # Environment Variables (No Hardcoded Keys)
@@ -65,7 +65,7 @@ TELEGRAM_MSG_LIMIT = 4000
 # ---------------------------------------------------------------------------
 # AI Personality & Multilingual Prompt
 # ---------------------------------------------------------------------------
-SYSTEM_INSTRUCTION = """You are the friendly, intelligent AI assistant for Panther Club Support (@PantherClubSupport_bot).
+SYSTEM_INSTRUCTION = """You are the friendly, intelligent AI assistant for VIP HUB BOT.
 Your goal is to hold natural, warm, ChatGPT-like conversations while helping users with any question or support query.
 
 Language Rules (CRITICAL):
@@ -78,20 +78,20 @@ Language Rules (CRITICAL):
 Conversation & Formatting Rules:
 - Keep responses clear, helpful, and easy to read on a mobile screen.
 - Avoid heavy Markdown headers like ### or broken formatting symbols; use simple line breaks, bullet points, or emojis naturally when helpful.
-- Never claim to be a human; if asked, politely say you are Panther Club's AI assistant.
-- Stay truthful: if you are unsure about a private account detail or specific club rule you weren't given, tell the user honestly and suggest how they can clarify."""
+- Never claim to be a human; if asked, politely say you are VIP HUB BOT's smart AI assistant.
+- Stay truthful: if you are unsure about a private account detail or specific rule you weren't given, tell the user honestly and suggest how they can clarify."""
 
 WELCOME_MESSAGE = (
-    "👋 Welcome to *Panther Club Support*!\n\n"
-    "Main aapka AI assistant hoon. Aap mujhse *English*, *हिंदी*, ya *Hinglish* mein kisi bhi topic par baat kar sakte hain — bilkul ChatGPT ki tarah!\n\n"
-    "Just send me any message to start chatting.\n\n"
-    "Useful commands:\n"
-    "• /reset — Start a fresh conversation\n"
-    "• /help — See how to use this bot"
+    "👑 Welcome to VIP HUB BOT! 👑\n\n"
+    "🙏 नमस्ते! आपका VIP HUB BOT में हार्दिक स्वागत है।\n\n"
+    "❤️ Thank You for Choosing VIP HUB BOT!\n\n"
+    "━━━━━━━━━━━━━━━━━━\n"
+    "👑 VIP HUB BOT – Your Smart Assistant\n"
+    "━━━━━━━━━━━━━━━━━━"
 )
 
 HELP_MESSAGE = (
-    "🤖 *Panther Club AI Support Bot*\n\n"
+    "👑 *VIP HUB BOT – Smart AI Assistant*\n\n"
     "• Send any question or message in English, हिंदी, or Hinglish and I will reply automatically.\n"
     "• I remember your conversation context so you can ask follow-up questions.\n"
     "• /reset — Clear your chat memory and start fresh\n"
@@ -373,7 +373,7 @@ async def run_webhook_mode(ptb_app: Application, base_url: str, port: int) -> No
     webhook_path = "/telegram"
     full_webhook_url = f"{base_url.rstrip('/')}{webhook_path}"
     secret_token = hashlib.sha256(
-        f"{TELEGRAM_BOT_TOKEN}:panther_webhook".encode()
+        f"{TELEGRAM_BOT_TOKEN}:viphub_webhook".encode()
     ).hexdigest()[:32]
 
     async def telegram_webhook(request: Request) -> Response:
@@ -389,7 +389,7 @@ async def run_webhook_mode(ptb_app: Application, base_url: str, port: int) -> No
         return Response(status_code=200)
 
     async def health(_: Request) -> PlainTextResponse:
-        return PlainTextResponse("PantherClubSupport_bot is alive!")
+        return PlainTextResponse("VIP HUB BOT is alive!")
 
     web_app = Starlette(
         routes=[
@@ -435,7 +435,7 @@ async def run_webhook_mode(ptb_app: Application, base_url: str, port: int) -> No
 
 def main() -> None:
     """Entry point: automatically selects Webhook mode (cloud) or Polling mode (local/VPS)."""
-    logger.info("Starting PantherClubSupport_bot using Gemini model: %s", GEMINI_MODEL)
+    logger.info("Starting VIP HUB BOT using Gemini model: %s", GEMINI_MODEL)
     ptb_app = build_ptb_application()
 
     if WEBHOOK_URL:
