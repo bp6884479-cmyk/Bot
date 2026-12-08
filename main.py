@@ -11,16 +11,13 @@ from collections import OrderedDict
 
 import qrcode
 import uvicorn
-from google import genai
-from google.genai import types
-from google.genai.errors import APIError
 from starlette.applications import Starlette
 from starlette.requests import Request
 from starlette.responses import PlainTextResponse, Response
 from starlette.routing import Route
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
-from telegram.constants import ChatAction, ChatType
-from telegram.error import BadRequest, NetworkError, RetryAfter, TelegramError, TimedOut
+from telegram.constants import ChatType
+from telegram.error import BadRequest, NetworkError, RetryAfter, TimedOut
 from telegram.ext import (
     Application,
     CallbackQueryHandler,
@@ -45,12 +42,9 @@ logger = logging.getLogger("VIPHubBot")
 # Environment Variables & VIP Payment / Channel Settings
 # ---------------------------------------------------------------------------
 TELEGRAM_BOT_TOKEN = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
-GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY", "").strip()
 
 if not TELEGRAM_BOT_TOKEN:
     raise RuntimeError("Missing TELEGRAM_BOT_TOKEN environment variable.")
-if not GEMINI_API_KEY:
-    raise RuntimeError("Missing GEMINI_API_KEY environment variable.")
 
 UPI_ID = os.environ.get("UPI_ID", "Prince0858-a39@ybl").strip()
 UPI_PAYEE_NAME = os.environ.get("UPI_PAYEE_NAME", "VIP HUB").strip()
@@ -60,8 +54,6 @@ CONTACT_ADMIN_URL = os.environ.get("CONTACT_ADMIN_URL", "https://t.me/RAJAx0088"
 ADMIN_USER_ID = int(os.environ.get("ADMIN_USER_ID", "7768755432").strip())
 VIP_CHANNEL_ID = int(os.environ.get("VIP_CHANNEL_ID", "-1003530585401").strip())
 
-GEMINI_MODEL = os.environ.get("GEMINI_MODEL", "gemini-3.5-flash-lite").strip()
-
 WEBHOOK_URL = (
     os.environ.get("WEBHOOK_URL", "").strip()
     or os.environ.get("RENDER_EXTERNAL_URL", "").strip()
@@ -69,8 +61,6 @@ WEBHOOK_URL = (
 PORT = int(os.environ.get("PORT", "10000"))
 
 MAX_USERS_IN_MEMORY = 500
-MAX_HISTORY_MESSAGES = 20
-MAX_OUTPUT_TOKENS = 1024
 TELEGRAM_MSG_LIMIT = 4000
 
 # ---------------------------------------------------------------------------
@@ -113,24 +103,8 @@ VIP_PLANS = {
 user_active_orders: OrderedDict[int, dict] = OrderedDict()
 
 # ---------------------------------------------------------------------------
-# Messages & Prompts
+# Fixed Messages (No AI Chat)
 # ---------------------------------------------------------------------------
-SYSTEM_INSTRUCTION = """You are the friendly, intelligent AI assistant for VIP HUB BOT.
-Your goal is to hold natural, warm, ChatGPT-like conversations while helping users with any question or support query.
-
-Language Rules (CRITICAL):
-- Automatically detect the user's language and reply in the exact same language and style:
-  1. If the user writes in English -> reply in natural, clear English.
-  2. If the user writes in Hindi (Devanagari script, e.g. "नमस्ते, कैसे हो?") -> reply in natural Hindi (Devanagari).
-  3. If the user writes in Hinglish (Hindi written in English letters, e.g. "Bhai help chahiye", "kaise ho?") -> reply in natural, friendly Hinglish.
-- Match their tone naturally (casual if they are casual, polite/professional if they are formal).
-
-Conversation & Formatting Rules:
-- Keep responses clear, helpful, and easy to read on a mobile screen.
-- Avoid heavy Markdown headers like ### or broken formatting symbols; use simple line breaks, bullet points, or emojis naturally when helpful.
-- Never claim to be a human; if asked, politely say you are VIP HUB BOT's smart AI assistant.
-- Stay truthful: if you are unsure about a private account detail or specific rule you weren't given, tell the user honestly and suggest how they can clarify."""
-
 WELCOME_MESSAGE = (
     "👑 *Welcome to VIP HUB BOT!* 👑\n\n"
     "🙏 नमस्ते! आपका VIP HUB BOT में हार्दिक स्वागत है।\n\n"
@@ -140,19 +114,19 @@ WELCOME_MESSAGE = (
     "3️⃣ SEND PAYMENT SCREENSHOT HERE IN BOT TO GET VIP CHANNEL LINK\n\n"
     "🚀 *Choose Your Plan & Get Started!*\n"
     "━━━━━━━━━━━━━━━━━━\n"
-    "👑 VIP HUB BOT – Your Smart Assistant"
+    "👑 VIP HUB BOT – Membership Portal"
 )
 
 HELP_MESSAGE = (
-    "👑 *VIP HUB BOT – Smart AI Assistant*\n\n"
-    "• /start or /vip — View VIP Membership Plans & UPI QR Scanner\n"
-    "• Send your payment screenshot directly here after paying to receive your VIP Channel link.\n"
-    "• /reset — Clear your chat memory and start fresh"
+    "👑 *VIP HUB BOT – Help*\n\n"
+    "• /start or /vip — VIP Membership Plans dekhne ke liye\n"
+    "• Payment karne ke baad apna screenshot (photo) seedha yahan bhejein.\n"
+    "• Support ke liye *CONTACT ME* button par click karein."
 )
 
 
 def build_vip_keyboard() -> InlineKeyboardMarkup:
-    """Create the inline keyboard with updated VIP plans and Contact Me button."""
+    """Create the inline keyboard with VIP plans and Contact Me button."""
     keyboard = [
         [
             InlineKeyboardButton(VIP_PLANS["plan_1w"]["button"], callback_data="plan_1w"),
@@ -202,75 +176,8 @@ def generate_upi_qr_image(amount: int, order_id: str, plan_name: str) -> io.Byte
 
 
 # ---------------------------------------------------------------------------
-# Gemini Client & Per-User Memory Store (LRU Bounded)
-# ---------------------------------------------------------------------------
-gemini_client = genai.Client(
-    api_key=GEMINI_API_KEY,
-    http_options=types.HttpOptions(api_version="v1beta"),
-)
-
-user_histories: OrderedDict[int, list[types.Content]] = OrderedDict()
-user_locks: OrderedDict[int, asyncio.Lock] = OrderedDict()
-
-
-def get_user_lock(user_id: int) -> asyncio.Lock:
-    if user_id in user_locks:
-        user_locks.move_to_end(user_id)
-        return user_locks[user_id]
-    lock = asyncio.Lock()
-    user_locks[user_id] = lock
-    if len(user_locks) > MAX_USERS_IN_MEMORY:
-        user_locks.popitem(last=False)
-    return lock
-
-
-def get_user_history(user_id: int) -> list[types.Content]:
-    if user_id in user_histories:
-        user_histories.move_to_end(user_id)
-        return user_histories[user_id]
-    user_histories[user_id] = []
-    if len(user_histories) > MAX_USERS_IN_MEMORY:
-        user_histories.popitem(last=False)
-    return user_histories[user_id]
-
-
-def append_to_history(user_id: int, user_text: str, model_text: str) -> None:
-    history = get_user_history(user_id)
-    history.append(
-        types.Content(role="user", parts=[types.Part.from_text(text=user_text)])
-    )
-    history.append(
-        types.Content(role="model", parts=[types.Part.from_text(text=model_text)])
-    )
-    if len(history) > MAX_HISTORY_MESSAGES:
-        del history[:-MAX_HISTORY_MESSAGES]
-
-
-def clear_user_history(user_id: int) -> None:
-    user_histories.pop(user_id, None)
-
-
-# ---------------------------------------------------------------------------
 # Helper Functions
 # ---------------------------------------------------------------------------
-def split_message(text: str, limit: int = TELEGRAM_MSG_LIMIT) -> list[str]:
-    if len(text) <= limit:
-        return [text]
-    chunks: list[str] = []
-    while text:
-        if len(text) <= limit:
-            chunks.append(text)
-            break
-        split_at = text.rfind("\n", 0, limit)
-        if split_at == -1:
-            split_at = text.rfind(" ", 0, limit)
-        if split_at == -1:
-            split_at = limit
-        chunks.append(text[:split_at].rstrip())
-        text = text[split_at:].lstrip()
-    return [c for c in chunks if c]
-
-
 async def send_safe_reply(
     update: Update,
     text: str,
@@ -279,87 +186,15 @@ async def send_safe_reply(
 ) -> None:
     if not update.effective_message:
         return
-    chunks = split_message(text)
-    for idx, chunk in enumerate(chunks):
-        markup = reply_markup if idx == len(chunks) - 1 else None
-        try:
-            await update.effective_message.reply_text(
-                chunk, parse_mode=parse_mode, reply_markup=markup
-            )
-        except BadRequest:
-            await update.effective_message.reply_text(chunk, reply_markup=markup)
-        except RetryAfter as exc:
-            await asyncio.sleep(float(exc.retry_after) + 0.5)
-            await update.effective_message.reply_text(chunk, reply_markup=markup)
-
-
-async def generate_gemini_reply(user_id: int, user_message: str) -> str:
-    history = get_user_history(user_id)
-    request_contents = history + [
-        types.Content(role="user", parts=[types.Part.from_text(text=user_message)])
-    ]
-
-    config = types.GenerateContentConfig(
-        system_instruction=SYSTEM_INSTRUCTION,
-        temperature=0.7,
-        max_output_tokens=MAX_OUTPUT_TOKENS,
-    )
-
-    max_attempts = 3
-    for attempt in range(1, max_attempts + 1):
-        try:
-            response = await gemini_client.aio.models.generate_content(
-                model=GEMINI_MODEL,
-                contents=request_contents,
-                config=config,
-            )
-            reply_text = (response.text or "").strip()
-            if not reply_text:
-                return (
-                    "Sorry, I couldn't generate a response for that. "
-                    "Kripya apna sawal thoda alag tarike se poochein!"
-                )
-            append_to_history(user_id, user_message, reply_text)
-            return reply_text
-
-        except APIError as exc:
-            status_code = getattr(exc, "code", None)
-            logger.warning(
-                "Gemini APIError (attempt %d/%d, status=%s): %s",
-                attempt,
-                max_attempts,
-                status_code,
-                exc,
-            )
-            if status_code in (429, 500, 503, 504) and attempt < max_attempts:
-                await asyncio.sleep(2**attempt)
-                continue
-            if status_code == 429:
-                return (
-                    "⏳ Abhi thoda zyada traffic hai (rate limit reached). "
-                    "Please 15-20 seconds baad phir try karein!"
-                )
-            return (
-                "⚠️ AI service abhi temporarily busy hai. "
-                "Please thodi der baad dubara message bhejein."
-            )
-
-        except Exception as exc:
-            logger.exception(
-                "Unexpected error calling Gemini (attempt %d/%d): %s",
-                attempt,
-                max_attempts,
-                exc,
-            )
-            if attempt < max_attempts:
-                await asyncio.sleep(1.5 * attempt)
-                continue
-            return (
-                "⚠️ Kuch technical issue aa gaya hai. "
-                "Please thodi der baad dobara try karein."
-            )
-
-    return "⚠️ Unable to reach AI service right now. Please try again shortly."
+    try:
+        await update.effective_message.reply_text(
+            text, parse_mode=parse_mode, reply_markup=reply_markup
+        )
+    except BadRequest:
+        await update.effective_message.reply_text(text, reply_markup=reply_markup)
+    except RetryAfter as exc:
+        await asyncio.sleep(float(exc.retry_after) + 0.5)
+        await update.effective_message.reply_text(text, reply_markup=reply_markup)
 
 
 # ---------------------------------------------------------------------------
@@ -369,7 +204,6 @@ async def start_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
     """Send VIP plans menu + welcome message."""
     user = update.effective_user
     if user:
-        clear_user_history(user.id)
         logger.info("User %s (%s) opened VIP HUB menu.", user.id, user.username)
     await send_safe_reply(
         update,
@@ -427,7 +261,6 @@ async def handle_callback_query(update: Update, context: ContextTypes.DEFAULT_TY
 
         if action == "approve":
             try:
-                # 1-time single-use invite link + 10-minute auto-expiry
                 expire_timestamp = int(time.time()) + 600
                 invite = await context.bot.create_chat_invite_link(
                     chat_id=VIP_CHANNEL_ID,
@@ -437,7 +270,6 @@ async def handle_callback_query(update: Update, context: ContextTypes.DEFAULT_TY
                 )
                 vip_link = invite.invite_link
 
-                # protect_content=True blocks forwarding, copying, and saving the link message
                 await context.bot.send_message(
                     chat_id=target_user_id,
                     text=(
@@ -632,68 +464,32 @@ async def handle_payment_screenshot(update: Update, context: ContextTypes.DEFAUL
         await send_safe_reply(
             update,
             f"⚠️ Screenshot forward karne mein error aaya: {exc}\n\n"
-            "Note: Agar aap Admin hain toh pehle apni @RAJAx0088 ID se is bot ko /start bhejein, ya direct @RAJAx0088 ko screenshot bhej dein!",
+            "Kripya direct @RAJAx0088 ko screenshot bhej dein!",
         )
 
 
 async def help_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    await send_safe_reply(update, HELP_MESSAGE, parse_mode="Markdown")
-
-
-async def reset_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    user = update.effective_user
-    if user:
-        clear_user_history(user.id)
     await send_safe_reply(
         update,
-        "🔄 Conversation history cleared! Nayi baat shuru karein.",
+        HELP_MESSAGE,
+        parse_mode="Markdown",
+        reply_markup=build_vip_keyboard(),
     )
 
 
-async def handle_text_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    message = update.effective_message
-    user = update.effective_user
+async def handle_fallback_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Ignore random AI chat; only show fixed VIP menu instructions in private chat."""
     chat = update.effective_chat
-
-    if not message or not user or not chat or not message.text:
+    if not chat or chat.type != ChatType.PRIVATE:
         return
 
-    user_text = message.text.strip()
-    if not user_text:
-        return
-
-    if chat.type in (ChatType.GROUP, ChatType.SUPERGROUP):
-        bot_username = (context.bot.username or "").lower()
-        is_mentioned = f"@{bot_username}" in user_text.lower() if bot_username else False
-        is_reply_to_bot = (
-            message.reply_to_message is not None
-            and message.reply_to_message.from_user is not None
-            and message.reply_to_message.from_user.id == context.bot.id
-        )
-        if not (is_mentioned or is_reply_to_bot):
-            return
-        if bot_username:
-            user_text = user_text.replace(f"@{context.bot.username}", "").strip() or "Hi"
-
-    lock = get_user_lock(user.id)
-    async with lock:
-        try:
-            await context.bot.send_chat_action(chat_id=chat.id, action=ChatAction.TYPING)
-        except TelegramError:
-            pass
-
-        reply = await generate_gemini_reply(user.id, user_text)
-        await send_safe_reply(update, reply)
-
-
-async def handle_other_non_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    chat = update.effective_chat
-    if chat and chat.type == ChatType.PRIVATE:
-        await send_safe_reply(
-            update,
-            "📸 Payment verify karne ke liye kripya *Photo / Screenshot* bhejein, ya apna sawal text mein likhein!",
-            parse_mode="Markdown",
-        )
+    await send_safe_reply(
+        update,
+        "👇 VIP Membership lene ke liye niche diye gaye plans mein se koi ek chunein, "
+        "ya payment karne ke baad apna *Screenshot (Photo)* bhejein:",
+        parse_mode="Markdown",
+        reply_markup=build_vip_keyboard(),
+    )
 
 
 async def error_handler(update: object, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -711,19 +507,15 @@ def build_ptb_application() -> Application:
     app = Application.builder().token(TELEGRAM_BOT_TOKEN).build()
     app.add_handler(CommandHandler(["start", "vip", "plans"], start_command))
     app.add_handler(CommandHandler("help", help_command))
-    app.add_handler(CommandHandler(["reset", "clear"], reset_command))
     app.add_handler(CallbackQueryHandler(handle_callback_query))
     app.add_handler(
-        MessageHandler((filters.PHOTO | filters.Document.IMAGE) & ~filters.COMMAND, handle_payment_screenshot)
-    )
-    app.add_handler(
-        MessageHandler(filters.TEXT & ~filters.COMMAND, handle_text_message)
-    )
-    app.add_handler(
         MessageHandler(
-            ~filters.TEXT & ~filters.PHOTO & ~filters.Document.IMAGE & ~filters.COMMAND,
-            handle_other_non_text,
+            (filters.PHOTO | filters.Document.IMAGE) & ~filters.COMMAND,
+            handle_payment_screenshot,
         )
+    )
+    app.add_handler(
+        MessageHandler(~filters.PHOTO & ~filters.Document.IMAGE & ~filters.COMMAND, handle_fallback_message)
     )
     app.add_error_handler(error_handler)
     return app
@@ -794,7 +586,7 @@ async def run_webhook_mode(ptb_app: Application, base_url: str, port: int) -> No
 
 
 def main() -> None:
-    logger.info("Starting VIP HUB BOT using Gemini model: %s", GEMINI_MODEL)
+    logger.info("Starting VIP HUB BOT (Membership Mode)")
     ptb_app = build_ptb_application()
 
     if WEBHOOK_URL:
