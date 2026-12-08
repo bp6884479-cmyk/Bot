@@ -135,15 +135,19 @@ def save_subscriptions(subs: dict[str, dict]) -> None:
 active_subscriptions: dict[str, dict] = load_subscriptions()
 
 # ---------------------------------------------------------------------------
-# Fixed Messages
+# Fixed Messages (Premium Look)
 # ---------------------------------------------------------------------------
 WELCOME_MESSAGE = (
     "👑 *Welcome to VIP HUB BOT!* 👑\n\n"
     "🙏 नमस्ते! आपका VIP HUB BOT में हार्दिक स्वागत है।\n\n"
-    "🏛 *HOW IT WORKS*\n"
-    "1️⃣ CHOOSE A MEMBERSHIP PLAN\n"
-    "2️⃣ COMPLETE PAYMENT VIA UPI\n"
-    "3️⃣ SEND PAYMENT SCREENSHOT TO GET VIP ACCESS\n\n"
+    "🔐 *PRIVATE • VIP • 🔞 18+ ONLY*\n"
+    "🔥 *RAW • REAL • UNCENSORED*\n\n"
+    "🔥 *WHAT YOU GET*\n"
+    "🔞 *18+ VIRAL VIDEOS*\n"
+    "🌍 *DESI, ASIAN & FOREIGN COLLECTION*\n"
+    "📲 *DIRECT VIDEOS ON TELEGRAM*\n"
+    "📦 *100,000+ VIDEOS UPLOADED*\n"
+    "🚫 *NO ADS*\n\n"
     "🚀 *Choose Your Plan & Get Started!*\n"
     "━━━━━━━━━━━━━━━━━━\n"
     "👑 VIP HUB BOT – Membership Portal"
@@ -335,7 +339,6 @@ async def handle_callback_query(update: Update, context: ContextTypes.DEFAULT_TY
         return
 
     # 3. Admin Approval / Rejection actions
-    # Callback format: approve_<user_id>_<days>_<order_id> OR reject_<user_id>_<order_id>
     if data.startswith("approve_") or data.startswith("reject_"):
         clicker = query.from_user
         if not clicker or clicker.id != ADMIN_USER_ID:
@@ -351,7 +354,6 @@ async def handle_callback_query(update: Update, context: ContextTypes.DEFAULT_TY
             order_id = parts[3]
 
             try:
-                # Unban first in case the user was previously removed after an expired plan
                 try:
                     await context.bot.unban_chat_member(
                         chat_id=VIP_CHANNEL_ID,
@@ -368,7 +370,6 @@ async def handle_callback_query(update: Update, context: ContextTypes.DEFAULT_TY
                 )
                 vip_link = invite.invite_link
 
-                # Calculate expiry timestamp
                 expires_at = time.time() + (plan_days * 86400)
                 expiry_dt_ist = datetime.fromtimestamp(expires_at, tz=IST)
                 expiry_str = expiry_dt_ist.strftime("%d %b %Y, %I:%M %p IST")
@@ -518,7 +519,7 @@ async def handle_payment_screenshot(update: Update, context: ContextTypes.DEFAUL
         plan_text = f"{order_info['plan_name']} (₹{order_info['amount']} • {order_info['validity']})"
     else:
         order_id = uuid.uuid4().hex[:10].upper()
-        plan_days = 7  # Default fallback 7 days if user sent screenshot without clicking a plan
+        plan_days = 7
         plan_text = "Not selected (Default 7 Days)"
 
     user_caption = html.escape((message.caption or "").strip())
