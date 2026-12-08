@@ -50,12 +50,9 @@ if not TELEGRAM_BOT_TOKEN:
 if not GEMINI_API_KEY:
     raise RuntimeError("Missing GEMINI_API_KEY environment variable.")
 
-# Aapki UPI ID yahan set kar di gayi hai
 UPI_ID = os.environ.get("UPI_ID", "Prince0858-a39@ybl").strip()
 UPI_PAYEE_NAME = os.environ.get("UPI_PAYEE_NAME", "VIP HUB").strip()
-DEMO_CHANNEL_URL = os.environ.get("DEMO_CHANNEL_URL", "https://t.me/your_demo_channel").strip()
-CONTACT_ADMIN_URL = os.environ.get("CONTACT_ADMIN_URL", "https://t.me/your_username").strip()
-CRYPTO_INFO_URL = os.environ.get("CRYPTO_INFO_URL", "https://t.me/your_username").strip()
+CONTACT_ADMIN_URL = os.environ.get("CONTACT_ADMIN_URL", "https://t.me/RAJAx0088").strip()
 
 GEMINI_MODEL = os.environ.get("GEMINI_MODEL", "gemini-3.5-flash-lite").strip()
 
@@ -75,33 +72,33 @@ TELEGRAM_MSG_LIMIT = 4000
 # ---------------------------------------------------------------------------
 VIP_PLANS = {
     "plan_1w": {
-        "button": "⚡ 1 WEEK • ₹99",
+        "button": "⚡ 1 WEEK • ₹29",
         "name": "1 Week",
-        "amount": 99,
+        "amount": 29,
         "validity": "7 DAYS",
     },
     "plan_1m": {
-        "button": "🌑 1 MONTH • ₹199",
+        "button": "🌑 1 MONTH • ₹49",
         "name": "1 Month",
-        "amount": 199,
+        "amount": 49,
         "validity": "30 DAYS",
     },
     "plan_3m": {
-        "button": "💳 3 MONTHS • ₹249",
+        "button": "💳 3 MONTHS • ₹99",
         "name": "3 Months",
-        "amount": 249,
+        "amount": 99,
         "validity": "90 DAYS",
     },
     "plan_6m": {
-        "button": "🔥 6 MONTHS • ₹399",
+        "button": "🔥 6 MONTHS • ₹199",
         "name": "6 Months",
-        "amount": 399,
+        "amount": 199,
         "validity": "180 DAYS",
     },
     "plan_1y": {
-        "button": "💎 1 YEAR • ₹999",
+        "button": "💎 1 YEAR • ₹399",
         "name": "1 Year",
-        "amount": 999,
+        "amount": 399,
         "validity": "365 DAYS",
     },
 }
@@ -146,7 +143,7 @@ HELP_MESSAGE = (
 
 
 def build_vip_keyboard() -> InlineKeyboardMarkup:
-    """Create the inline keyboard matching the VIP plan layout."""
+    """Create the inline keyboard with updated VIP plans and Contact Me button."""
     keyboard = [
         [
             InlineKeyboardButton(VIP_PLANS["plan_1w"]["button"], callback_data="plan_1w"),
@@ -160,11 +157,7 @@ def build_vip_keyboard() -> InlineKeyboardMarkup:
             InlineKeyboardButton(VIP_PLANS["plan_1y"]["button"], callback_data="plan_1y"),
         ],
         [
-            InlineKeyboardButton("🎬 DEMO VIDEOS", url=DEMO_CHANNEL_URL),
             InlineKeyboardButton("📞 CONTACT ME", url=CONTACT_ADMIN_URL),
-        ],
-        [
-            InlineKeyboardButton("🪙 USDT / BINANCE / CRYPTO", url=CRYPTO_INFO_URL),
         ],
     ]
     return InlineKeyboardMarkup(keyboard)
@@ -486,7 +479,7 @@ async def handle_non_text_message(update: Update, context: ContextTypes.DEFAULT_
     if chat and chat.type == ChatType.PRIVATE:
         await send_safe_reply(
             update,
-            "📝 Agar aapne payment screenshot bheja hai toh kripya *CONTACT ME* button par click karke admin ko bhejein, ya apna sawal text mein likhein!",
+            "📝 Agar aapne payment screenshot bheja hai toh kripya *CONTACT ME* button par click karke @RAJAx0088 ko bhejein, ya apna sawal text mein likhein!",
             parse_mode="Markdown",
         )
 
