@@ -1,9 +1,13 @@
 import asyncio
 import hashlib
+import io
 import logging
 import os
+import urllib.parse
+import uuid
 from collections import OrderedDict
 
+import qrcode
 import uvicorn
 from google import genai
 from google.genai import types
@@ -12,11 +16,12 @@ from starlette.applications import Starlette
 from starlette.requests import Request
 from starlette.responses import PlainTextResponse, Response
 from starlette.routing import Route
-from telegram import Update
+from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
 from telegram.constants import ChatAction, ChatType
 from telegram.error import BadRequest, NetworkError, RetryAfter, TelegramError, TimedOut
 from telegram.ext import (
     Application,
+    CallbackQueryHandler,
     CommandHandler,
     ContextTypes,
     MessageHandler,
@@ -35,7 +40,7 @@ logging.getLogger("httpx2").setLevel(logging.WARNING)
 logger = logging.getLogger("VIPHubBot")
 
 # ---------------------------------------------------------------------------
-# Environment Variables (No Hardcoded Keys)
+# Environment Variables & VIP Payment Settings
 # ---------------------------------------------------------------------------
 TELEGRAM_BOT_TOKEN = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
 GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY", "").strip()
@@ -45,25 +50,64 @@ if not TELEGRAM_BOT_TOKEN:
 if not GEMINI_API_KEY:
     raise RuntimeError("Missing GEMINI_API_KEY environment variable.")
 
-# Default to gemini-3.5-flash-lite (fast, low latency, generous free tier)
-# You can override this via GEMINI_MODEL env var (e.g., gemini-3.8-flash or gemini-4-hydrogen)
+# Aapki UPI ID yahan set kar di gayi hai
+UPI_ID = os.environ.get("UPI_ID", "Prince0858-a39@ybl").strip()
+UPI_PAYEE_NAME = os.environ.get("UPI_PAYEE_NAME", "VIP HUB").strip()
+DEMO_CHANNEL_URL = os.environ.get("DEMO_CHANNEL_URL", "https://t.me/your_demo_channel").strip()
+CONTACT_ADMIN_URL = os.environ.get("CONTACT_ADMIN_URL", "https://t.me/your_username").strip()
+CRYPTO_INFO_URL = os.environ.get("CRYPTO_INFO_URL", "https://t.me/your_username").strip()
+
 GEMINI_MODEL = os.environ.get("GEMINI_MODEL", "gemini-3.5-flash-lite").strip()
 
-# Webhook / Hosting configuration (Render sets RENDER_EXTERNAL_URL and PORT automatically)
 WEBHOOK_URL = (
     os.environ.get("WEBHOOK_URL", "").strip()
     or os.environ.get("RENDER_EXTERNAL_URL", "").strip()
 )
 PORT = int(os.environ.get("PORT", "10000"))
 
-# Memory & Resource Optimization Limits (for free 512MB hosting)
 MAX_USERS_IN_MEMORY = 500
-MAX_HISTORY_MESSAGES = 20  # 10 user + 10 assistant turns per user
+MAX_HISTORY_MESSAGES = 20
 MAX_OUTPUT_TOKENS = 1024
 TELEGRAM_MSG_LIMIT = 4000
 
 # ---------------------------------------------------------------------------
-# AI Personality & Multilingual Prompt
+# VIP Plans Configuration
+# ---------------------------------------------------------------------------
+VIP_PLANS = {
+    "plan_1w": {
+        "button": "⚡ 1 WEEK • ₹99",
+        "name": "1 Week",
+        "amount": 99,
+        "validity": "7 DAYS",
+    },
+    "plan_1m": {
+        "button": "🌑 1 MONTH • ₹199",
+        "name": "1 Month",
+        "amount": 199,
+        "validity": "30 DAYS",
+    },
+    "plan_3m": {
+        "button": "💳 3 MONTHS • ₹249",
+        "name": "3 Months",
+        "amount": 249,
+        "validity": "90 DAYS",
+    },
+    "plan_6m": {
+        "button": "🔥 6 MONTHS • ₹399",
+        "name": "6 Months",
+        "amount": 399,
+        "validity": "180 DAYS",
+    },
+    "plan_1y": {
+        "button": "💎 1 YEAR • ₹999",
+        "name": "1 Year",
+        "amount": 999,
+        "validity": "365 DAYS",
+    },
+}
+
+# ---------------------------------------------------------------------------
+# Messages & Prompts
 # ---------------------------------------------------------------------------
 SYSTEM_INSTRUCTION = """You are the friendly, intelligent AI assistant for VIP HUB BOT.
 Your goal is to hold natural, warm, ChatGPT-like conversations while helping users with any question or support query.
@@ -82,39 +126,92 @@ Conversation & Formatting Rules:
 - Stay truthful: if you are unsure about a private account detail or specific rule you weren't given, tell the user honestly and suggest how they can clarify."""
 
 WELCOME_MESSAGE = (
-    "👑 Welcome to VIP HUB BOT! 👑\n\n"
+    "👑 *Welcome to VIP HUB BOT!* 👑\n\n"
     "🙏 नमस्ते! आपका VIP HUB BOT में हार्दिक स्वागत है।\n\n"
-    "❤️ Thank You for Choosing VIP HUB BOT!\n\n"
+    "🏛 *HOW IT WORKS*\n"
+    "1️⃣ CHOOSE A MEMBERSHIP PLAN\n"
+    "2️⃣ COMPLETE PAYMENT VIA UPI\n"
+    "3️⃣ GET INSTANT ACCESS TO THE VIP CHANNEL\n\n"
+    "🚀 *Choose Your Plan & Get Started!*\n"
     "━━━━━━━━━━━━━━━━━━\n"
-    "👑 VIP HUB BOT – Your Smart Assistant\n"
-    "━━━━━━━━━━━━━━━━━━"
+    "👑 VIP HUB BOT – Your Smart Assistant"
 )
 
 HELP_MESSAGE = (
     "👑 *VIP HUB BOT – Smart AI Assistant*\n\n"
-    "• Send any question or message in English, हिंदी, or Hinglish and I will reply automatically.\n"
-    "• I remember your conversation context so you can ask follow-up questions.\n"
-    "• /reset — Clear your chat memory and start fresh\n"
-    "• /start — Show the welcome message"
+    "• /start or /vip — View VIP Membership Plans & UPI QR Scanner\n"
+    "• Send any question in English, हिंदी, or Hinglish for instant AI help.\n"
+    "• /reset — Clear your chat memory and start fresh"
 )
+
+
+def build_vip_keyboard() -> InlineKeyboardMarkup:
+    """Create the inline keyboard matching the VIP plan layout."""
+    keyboard = [
+        [
+            InlineKeyboardButton(VIP_PLANS["plan_1w"]["button"], callback_data="plan_1w"),
+            InlineKeyboardButton(VIP_PLANS["plan_1m"]["button"], callback_data="plan_1m"),
+        ],
+        [
+            InlineKeyboardButton(VIP_PLANS["plan_3m"]["button"], callback_data="plan_3m"),
+            InlineKeyboardButton(VIP_PLANS["plan_6m"]["button"], callback_data="plan_6m"),
+        ],
+        [
+            InlineKeyboardButton(VIP_PLANS["plan_1y"]["button"], callback_data="plan_1y"),
+        ],
+        [
+            InlineKeyboardButton("🎬 DEMO VIDEOS", url=DEMO_CHANNEL_URL),
+            InlineKeyboardButton("📞 CONTACT ME", url=CONTACT_ADMIN_URL),
+        ],
+        [
+            InlineKeyboardButton("🪙 USDT / BINANCE / CRYPTO", url=CRYPTO_INFO_URL),
+        ],
+    ]
+    return InlineKeyboardMarkup(keyboard)
+
+
+def generate_upi_qr_image(amount: int, order_id: str, plan_name: str) -> io.BytesIO:
+    """Generate a high-contrast UPI QR code image locked to the exact plan amount."""
+    note = f"VIP {plan_name} - {order_id}"
+    upi_params = {
+        "pa": UPI_ID,
+        "pn": UPI_PAYEE_NAME,
+        "am": f"{amount:.2f}",
+        "cu": "INR",
+        "tn": note,
+    }
+    upi_uri = f"upi://pay?{urllib.parse.urlencode(upi_params)}"
+
+    qr = qrcode.QRCode(
+        version=1,
+        error_correction=qrcode.constants.ERROR_CORRECT_M,
+        box_size=10,
+        border=3,
+    )
+    qr.add_data(upi_uri)
+    qr.make(fit=True)
+
+    img = qr.make_image(fill_color="black", back_color="white")
+    bio = io.BytesIO()
+    bio.name = f"qr_{order_id}.png"
+    img.save(bio, format="PNG")
+    bio.seek(0)
+    return bio
+
 
 # ---------------------------------------------------------------------------
 # Gemini Client & Per-User Memory Store (LRU Bounded)
 # ---------------------------------------------------------------------------
-# Using v1beta ensures full support for system_instruction across Gemini models
 gemini_client = genai.Client(
     api_key=GEMINI_API_KEY,
     http_options=types.HttpOptions(api_version="v1beta"),
 )
 
-# OrderedDict[user_id, list[types.Content]]
 user_histories: OrderedDict[int, list[types.Content]] = OrderedDict()
-# OrderedDict[user_id, asyncio.Lock]
 user_locks: OrderedDict[int, asyncio.Lock] = OrderedDict()
 
 
 def get_user_lock(user_id: int) -> asyncio.Lock:
-    """Return an asyncio.Lock for a specific user, keeping lock count bounded."""
     if user_id in user_locks:
         user_locks.move_to_end(user_id)
         return user_locks[user_id]
@@ -126,7 +223,6 @@ def get_user_lock(user_id: int) -> asyncio.Lock:
 
 
 def get_user_history(user_id: int) -> list[types.Content]:
-    """Retrieve a user's conversation history, marking them as recently active."""
     if user_id in user_histories:
         user_histories.move_to_end(user_id)
         return user_histories[user_id]
@@ -137,7 +233,6 @@ def get_user_history(user_id: int) -> list[types.Content]:
 
 
 def append_to_history(user_id: int, user_text: str, model_text: str) -> None:
-    """Append a user + model turn and trim to MAX_HISTORY_MESSAGES."""
     history = get_user_history(user_id)
     history.append(
         types.Content(role="user", parts=[types.Part.from_text(text=user_text)])
@@ -150,7 +245,6 @@ def append_to_history(user_id: int, user_text: str, model_text: str) -> None:
 
 
 def clear_user_history(user_id: int) -> None:
-    """Clear conversation history for a single user."""
     user_histories.pop(user_id, None)
 
 
@@ -158,7 +252,6 @@ def clear_user_history(user_id: int) -> None:
 # Helper Functions
 # ---------------------------------------------------------------------------
 def split_message(text: str, limit: int = TELEGRAM_MSG_LIMIT) -> list[str]:
-    """Split long replies cleanly so Telegram never rejects >4096 char messages."""
     if len(text) <= limit:
         return [text]
     chunks: list[str] = []
@@ -176,25 +269,29 @@ def split_message(text: str, limit: int = TELEGRAM_MSG_LIMIT) -> list[str]:
     return [c for c in chunks if c]
 
 
-async def send_safe_reply(update: Update, text: str, parse_mode: str | None = None) -> None:
-    """Send a reply safely, handling chunking, Markdown errors, and rate limits."""
+async def send_safe_reply(
+    update: Update,
+    text: str,
+    parse_mode: str | None = None,
+    reply_markup: InlineKeyboardMarkup | None = None,
+) -> None:
     if not update.effective_message:
         return
-    for chunk in split_message(text):
+    chunks = split_message(text)
+    for idx, chunk in enumerate(chunks):
+        markup = reply_markup if idx == len(chunks) - 1 else None
         try:
             await update.effective_message.reply_text(
-                chunk, parse_mode=parse_mode
+                chunk, parse_mode=parse_mode, reply_markup=markup
             )
         except BadRequest:
-            # Fallback to plain text if formatting fails
-            await update.effective_message.reply_text(chunk)
+            await update.effective_message.reply_text(chunk, reply_markup=markup)
         except RetryAfter as exc:
             await asyncio.sleep(float(exc.retry_after) + 0.5)
-            await update.effective_message.reply_text(chunk)
+            await update.effective_message.reply_text(chunk, reply_markup=markup)
 
 
 async def generate_gemini_reply(user_id: int, user_message: str) -> str:
-    """Call Gemini API with user history and automatic retry on transient errors."""
     history = get_user_history(user_id)
     request_contents = history + [
         types.Content(role="user", parts=[types.Part.from_text(text=user_message)])
@@ -267,21 +364,78 @@ async def generate_gemini_reply(user_id: int, user_message: str) -> str:
 # Telegram Handlers
 # ---------------------------------------------------------------------------
 async def start_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    """Send a welcome message to new/returning users and reset their session."""
+    """Send VIP plans menu + welcome message."""
     user = update.effective_user
     if user:
         clear_user_history(user.id)
-        logger.info("User %s (%s) started the bot.", user.id, user.username)
-    await send_safe_reply(update, WELCOME_MESSAGE, parse_mode="Markdown")
+        logger.info("User %s (%s) opened VIP HUB menu.", user.id, user.username)
+    await send_safe_reply(
+        update,
+        WELCOME_MESSAGE,
+        parse_mode="Markdown",
+        reply_markup=build_vip_keyboard(),
+    )
+
+
+async def plan_button_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Handle plan clicks and send a dynamic UPI QR code for that exact amount."""
+    query = update.callback_query
+    if not query or not query.data:
+        return
+
+    await query.answer()
+
+    if query.data == "back_to_plans":
+        if query.message:
+            await query.message.reply_text(
+                WELCOME_MESSAGE,
+                parse_mode="Markdown",
+                reply_markup=build_vip_keyboard(),
+            )
+        return
+
+    plan = VIP_PLANS.get(query.data)
+    if not plan or not query.message:
+        return
+
+    order_id = uuid.uuid4().hex[:12].upper()
+    qr_bio = generate_upi_qr_image(
+        amount=plan["amount"],
+        order_id=order_id,
+        plan_name=plan["name"],
+    )
+
+    caption = (
+        f"💰 *AMOUNT:* ₹{plan['amount']}\n"
+        f"📦 *PLAN:* {plan['name']}\n"
+        f"⏰ *VALIDITY:* {plan['validity']}\n\n"
+        f"🏷 *ORDER ID:* `{order_id}`\n\n"
+        f"📋 *PAYMENT INSTRUCTIONS:*\n"
+        f"1️⃣ SCAN THE QR CODE ABOVE (GPay / PhonePe / Paytm / Any UPI)\n"
+        f"2️⃣ COMPLETE THE PAYMENT OF *₹{plan['amount']}*\n"
+        f"3️⃣ SEND PAYMENT SCREENSHOT WITH ORDER ID TO ADMIN"
+    )
+
+    action_buttons = InlineKeyboardMarkup(
+        [
+            [InlineKeyboardButton("✅ SEND PAYMENT SCREENSHOT", url=CONTACT_ADMIN_URL)],
+            [InlineKeyboardButton("🔙 CHANGE PLAN", callback_data="back_to_plans")],
+        ]
+    )
+
+    await query.message.reply_photo(
+        photo=qr_bio,
+        caption=caption,
+        parse_mode="Markdown",
+        reply_markup=action_buttons,
+    )
 
 
 async def help_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    """Show help instructions."""
     await send_safe_reply(update, HELP_MESSAGE, parse_mode="Markdown")
 
 
 async def reset_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    """Reset the user's conversation history."""
     user = update.effective_user
     if user:
         clear_user_history(user.id)
@@ -292,7 +446,6 @@ async def reset_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
 
 
 async def handle_text_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    """Automatically reply to incoming text messages using Gemini."""
     message = update.effective_message
     user = update.effective_user
     chat = update.effective_chat
@@ -304,7 +457,6 @@ async def handle_text_message(update: Update, context: ContextTypes.DEFAULT_TYPE
     if not user_text:
         return
 
-    # In group chats, only reply when mentioned or replied to (avoid spamming)
     if chat.type in (ChatType.GROUP, ChatType.SUPERGROUP):
         bot_username = (context.bot.username or "").lower()
         is_mentioned = f"@{bot_username}" in user_text.lower() if bot_username else False
@@ -330,18 +482,16 @@ async def handle_text_message(update: Update, context: ContextTypes.DEFAULT_TYPE
 
 
 async def handle_non_text_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    """Politely inform users if they send stickers, voice, or files."""
     chat = update.effective_chat
     if chat and chat.type == ChatType.PRIVATE:
         await send_safe_reply(
             update,
-            "📝 Filhal main sirf text messages samajh sakta hoon. "
-            "Kripya apna message type karke bhejein (English, हिंदी, ya Hinglish mein)!",
+            "📝 Agar aapne payment screenshot bheja hai toh kripya *CONTACT ME* button par click karke admin ko bhejein, ya apna sawal text mein likhein!",
+            parse_mode="Markdown",
         )
 
 
 async def error_handler(update: object, context: ContextTypes.DEFAULT_TYPE) -> None:
-    """Global error handler so unhandled exceptions never crash the bot."""
     err = context.error
     if isinstance(err, (NetworkError, TimedOut)):
         logger.warning("Transient Telegram network error: %s", err)
@@ -353,11 +503,11 @@ async def error_handler(update: object, context: ContextTypes.DEFAULT_TYPE) -> N
 # Application Builder & Runners (Webhook + Polling)
 # ---------------------------------------------------------------------------
 def build_ptb_application() -> Application:
-    """Build and configure the python-telegram-bot Application."""
     app = Application.builder().token(TELEGRAM_BOT_TOKEN).build()
-    app.add_handler(CommandHandler("start", start_command))
+    app.add_handler(CommandHandler(["start", "vip", "plans"], start_command))
     app.add_handler(CommandHandler("help", help_command))
     app.add_handler(CommandHandler(["reset", "clear"], reset_command))
+    app.add_handler(CallbackQueryHandler(plan_button_callback))
     app.add_handler(
         MessageHandler(filters.TEXT & ~filters.COMMAND, handle_text_message)
     )
@@ -369,7 +519,6 @@ def build_ptb_application() -> Application:
 
 
 async def run_webhook_mode(ptb_app: Application, base_url: str, port: int) -> None:
-    """Run bot via Webhook + /health endpoint (optimized for Render & free cloud hosts)."""
     webhook_path = "/telegram"
     full_webhook_url = f"{base_url.rstrip('/')}{webhook_path}"
     secret_token = hashlib.sha256(
@@ -404,7 +553,7 @@ async def run_webhook_mode(ptb_app: Application, base_url: str, port: int) -> No
         host="0.0.0.0",
         port=port,
         log_level="info",
-        access_log=False,  # Saves CPU/log noise on free tiers
+        access_log=False,
     )
     server = uvicorn.Server(config)
 
@@ -434,7 +583,6 @@ async def run_webhook_mode(ptb_app: Application, base_url: str, port: int) -> No
 
 
 def main() -> None:
-    """Entry point: automatically selects Webhook mode (cloud) or Polling mode (local/VPS)."""
     logger.info("Starting VIP HUB BOT using Gemini model: %s", GEMINI_MODEL)
     ptb_app = build_ptb_application()
 
