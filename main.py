@@ -44,7 +44,6 @@ logger = logging.getLogger("VIPHubBot")
 # Environment Variables & VIP Payment / Channel Settings
 # ---------------------------------------------------------------------------
 TELEGRAM_BOT_TOKEN = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
-
 if not TELEGRAM_BOT_TOKEN:
     raise RuntimeError("Missing TELEGRAM_BOT_TOKEN environment variable.")
 
@@ -61,7 +60,6 @@ WEBHOOK_URL = (
     or os.environ.get("RENDER_EXTERNAL_URL", "").strip()
 )
 PORT = int(os.environ.get("PORT", "10000"))
-
 MAX_USERS_IN_MEMORY = 500
 SUBSCRIPTIONS_FILE = "vip_subscriptions.json"
 IST = timezone(timedelta(hours=5, minutes=30))
@@ -109,6 +107,7 @@ VIP_PLANS = {
 
 # Track last selected plan per user for screenshot verification
 user_active_orders: OrderedDict[int, dict] = OrderedDict()
+
 
 # ---------------------------------------------------------------------------
 # Subscription Storage Helpers
@@ -193,7 +192,6 @@ def generate_upi_qr_image(amount: int, order_id: str, plan_name: str) -> io.Byte
         "tn": note,
     }
     upi_uri = f"upi://pay?{urllib.parse.urlencode(upi_params)}"
-
     qr = qrcode.QRCode(
         version=1,
         error_correction=qrcode.constants.ERROR_CORRECT_M,
@@ -202,7 +200,6 @@ def generate_upi_qr_image(amount: int, order_id: str, plan_name: str) -> io.Byte
     )
     qr.add_data(upi_uri)
     qr.make(fit=True)
-
     img = qr.make_image(fill_color="black", back_color="white")
     bio = io.BytesIO()
     bio.name = f"qr_{order_id}.png"
@@ -242,7 +239,6 @@ async def subscription_expiry_worker(ptb_app: Application) -> None:
         try:
             now_ts = time.time()
             expired_user_ids: list[str] = []
-
             for uid_str, sub_data in list(active_subscriptions.items()):
                 if now_ts >= sub_data.get("expires_at", 0):
                     expired_user_ids.append(uid_str)
@@ -251,12 +247,10 @@ async def subscription_expiry_worker(ptb_app: Application) -> None:
                 sub_data = active_subscriptions.pop(uid_str, None)
                 save_subscriptions(active_subscriptions)
                 target_uid = int(uid_str)
-
                 if target_uid == ADMIN_USER_ID:
                     continue
 
                 try:
-                    # Ban and immediately unban = kicks user out without permanent block
                     await ptb_app.bot.ban_chat_member(
                         chat_id=VIP_CHANNEL_ID,
                         user_id=target_uid,
@@ -285,7 +279,6 @@ async def subscription_expiry_worker(ptb_app: Application) -> None:
                     )
                 except Exception:
                     pass
-
         except Exception as exc:
             logger.error("Error in subscription_expiry_worker: %s", exc)
 
@@ -455,7 +448,6 @@ async def handle_callback_query(update: Update, context: ContextTypes.DEFAULT_TY
 
     await query.answer()
     order_id = uuid.uuid4().hex[:10].upper()
-
     user = query.from_user
     if user:
         user_active_orders[user.id] = {
@@ -505,7 +497,6 @@ async def handle_payment_screenshot(update: Update, context: ContextTypes.DEFAUL
     message = update.effective_message
     user = update.effective_user
     chat = update.effective_chat
-
     if not message or not user or not chat or chat.type != ChatType.PRIVATE:
         return
 
@@ -603,7 +594,6 @@ async def handle_fallback_message(update: Update, context: ContextTypes.DEFAULT_
     chat = update.effective_chat
     if not chat or chat.type != ChatType.PRIVATE:
         return
-
     await send_safe_reply(
         update,
         "👇 VIP Membership lene ke liye niche diye gaye plans mein se koi ek chunein, "
@@ -662,7 +652,7 @@ async def run_webhook_mode(ptb_app: Application, base_url: str, port: int) -> No
         return Response(status_code=200)
 
     async def health(_: Request) -> PlainTextResponse:
-        return PlainTextResponse("VIP HUB BOT is alive!")
+        return PlainTextResponse("VIP HUB BOT is alive 24/7!")
 
     web_app = Starlette(
         routes=[
@@ -682,20 +672,19 @@ async def run_webhook_mode(ptb_app: Application, base_url: str, port: int) -> No
     server = uvicorn.Server(config)
 
     async def register_webhook_after_bind() -> None:
-        await asyncio.sleep(2)
-        for attempt in range(1, 4):
+        for attempt in range(1, 5):
             try:
                 await ptb_app.bot.set_webhook(
                     url=full_webhook_url,
                     secret_token=secret_token,
                     allowed_updates=Update.ALL_TYPES,
-                    drop_pending_updates=True,
+                    drop_pending_updates=False,
                 )
                 logger.info("Webhook registered at %s", full_webhook_url)
                 return
             except Exception as exc:
                 logger.warning("Webhook registration attempt %d failed: %s", attempt, exc)
-                await asyncio.sleep(3)
+                await asyncio.sleep(2)
 
     async with ptb_app:
         await ptb_app.start()
@@ -707,18 +696,22 @@ async def run_webhook_mode(ptb_app: Application, base_url: str, port: int) -> No
             await ptb_app.stop()
 
 
-def main() -> None:
-    logger.info("Starting VIP HUB BOT (Auto-Expiry Membership Mode)")
-    ptb_app = build_ptb_application()
+async def post_init_polling(ptb_app: Application) -> None:
+    asyncio.create_task(subscription_expiry_worker(ptb_app))
 
+
+def main() -> None:
+    logger.info("Starting VIP HUB BOT (24/7 Auto-Expiry Membership Mode)")
+    ptb_app = build_ptb_application()
     if WEBHOOK_URL:
         logger.info("Running in WEBHOOK mode on port %s", PORT)
         asyncio.run(run_webhook_mode(ptb_app, WEBHOOK_URL, PORT))
     else:
         logger.info("Running in POLLING mode (no WEBHOOK_URL detected)")
+        ptb_app.post_init = post_init_polling
         ptb_app.run_polling(
             allowed_updates=Update.ALL_TYPES,
-            drop_pending_updates=True,
+            drop_pending_updates=False,
         )
 
 
