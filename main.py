@@ -69,39 +69,39 @@ IST = timezone(timedelta(hours=5, minutes=30))
 # ---------------------------------------------------------------------------
 VIP_PLANS = {
     "plan_1w": {
-        "button": "⚡ 1 WEEK • ₹29",
+        "button": "⚡ 1 WEEK • ₹9",
         "name": "1 Week",
-        "amount": 29,
+        "amount": 9,
         "validity": "7 DAYS",
         "days": 7,
     },
     "plan_1m": {
-        "button": "🌑 1 MONTH • ₹49",
+        "button": "🌑 1 MONTH • ₹19",
         "name": "1 Month",
-        "amount": 49,
+        "amount": 19,
         "validity": "30 DAYS",
         "days": 30,
     },
+    "plan_2m": {
+        "button": "💳 2 MONTHS • ₹29",
+        "name": "2 Months",
+        "amount": 29,
+        "validity": "60 DAYS",
+        "days": 60,
+    },
     "plan_3m": {
-        "button": "💳 3 MONTHS • ₹99",
+        "button": "🔥 3 MONTHS • ₹49",
         "name": "3 Months",
-        "amount": 99,
+        "amount": 49,
         "validity": "90 DAYS",
         "days": 90,
     },
     "plan_6m": {
-        "button": "🔥 6 MONTHS • ₹199",
+        "button": "💎 6 MONTHS • ₹99",
         "name": "6 Months",
-        "amount": 199,
+        "amount": 99,
         "validity": "180 DAYS",
         "days": 180,
-    },
-    "plan_1y": {
-        "button": "💎 1 YEAR • ₹399",
-        "name": "1 Year",
-        "amount": 399,
-        "validity": "365 DAYS",
-        "days": 365,
     },
 }
 
@@ -156,26 +156,26 @@ HELP_MESSAGE = (
     "👑 *VIP HUB BOT – Help*\n\n"
     "• /start or /vip — VIP Membership Plans dekhne ke liye\n"
     "• Payment karne ke baad *SEND SCREENSHOT PROOF* par click karke apna screenshot bhejein.\n"
-    "• Support ke liye *CONTACT ME* button par click karein."
+    "• Support ke liye *CONTACT ADMIN* button par click karein."
 )
 
 
 def build_vip_keyboard() -> InlineKeyboardMarkup:
-    """Create the inline keyboard with VIP plans and Contact Me button."""
+    """Create the inline keyboard with VIP plans and Contact Admin button."""
     keyboard = [
         [
             InlineKeyboardButton(VIP_PLANS["plan_1w"]["button"], callback_data="plan_1w"),
             InlineKeyboardButton(VIP_PLANS["plan_1m"]["button"], callback_data="plan_1m"),
         ],
         [
+            InlineKeyboardButton(VIP_PLANS["plan_2m"]["button"], callback_data="plan_2m"),
             InlineKeyboardButton(VIP_PLANS["plan_3m"]["button"], callback_data="plan_3m"),
+        ],
+        [
             InlineKeyboardButton(VIP_PLANS["plan_6m"]["button"], callback_data="plan_6m"),
         ],
         [
-            InlineKeyboardButton(VIP_PLANS["plan_1y"]["button"], callback_data="plan_1y"),
-        ],
-        [
-            InlineKeyboardButton("📞 CONTACT ME", url=CONTACT_ADMIN_URL),
+            InlineKeyboardButton("📞 CONTACT ADMIN", url=CONTACT_ADMIN_URL),
         ],
     ]
     return InlineKeyboardMarkup(keyboard)
